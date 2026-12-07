@@ -24,6 +24,11 @@ class EODSubmitRequest(BaseModel):
     attachment_url: Optional[str] = None
 
 
+class EODUpdateRequest(BaseModel):
+    work_done: str
+    attachment_url: Optional[str] = None
+
+
 @router.post("/upload-attachment")
 async def upload_eod_attachment(
     file: UploadFile = File(...),
@@ -83,6 +88,40 @@ async def submit_eod(
         hr_permission_key="view_eod_reports",
     )
 
+    await db.commit()
+    await db.refresh(eod)
+    return {
+        "id": eod.id,
+        "employee_id": eod.employee_id,
+        "report_date": eod.report_date,
+        "work_done": eod.work_done,
+        "attachment_url": eod.attachment_url,
+        "created_at": eod.created_at,
+    }
+
+
+@router.put("/{eod_id}")
+async def update_eod_report(
+    eod_id: int,
+    payload: EODUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    res = await db.execute(select(EODReport).where(EODReport.id == eod_id))
+    eod = res.scalar_one_or_none()
+    if not eod:
+        raise HTTPException(status_code=404, detail="EOD report not found")
+    if eod.employee_id != current_user.employee_id:
+        raise HTTPException(status_code=403, detail="You can only edit your own EOD reports")
+    if eod.report_date != date.today():
+        raise HTTPException(status_code=400, detail="Only today's EOD report can be edited")
+    cleaned = (payload.work_done or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="EOD work details are required")
+
+    eod.work_done = cleaned
+    if payload.attachment_url is not None:
+        eod.attachment_url = payload.attachment_url.strip() or None
     await db.commit()
     await db.refresh(eod)
     return {
