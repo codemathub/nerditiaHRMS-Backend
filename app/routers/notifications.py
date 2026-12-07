@@ -1,7 +1,7 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -49,6 +49,44 @@ async def unread_count(
     )
     count = res.scalar() or 0
     return {"unread_count": count}
+
+
+@router.post("/{notif_id}/read")
+async def mark_notification_read(
+    notif_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    res = await db.execute(
+        select(Notification).where(
+            Notification.id == notif_id,
+            Notification.to_employee_id == current_user.employee_id,
+        )
+    )
+    notif = res.scalar_one_or_none()
+    if not notif:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+    notif.is_read = 1
+    await db.commit()
+    return {"message": "Notification marked as read"}
+
+
+@router.post("/dismiss-all")
+async def dismiss_all_notifications(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.to_employee_id == current_user.employee_id,
+            Notification.is_dismissed == 0,
+        )
+        .values(is_read=1, is_dismissed=1)
+    )
+    await db.commit()
+    return {"message": "All notifications marked as read"}
 
 
 @router.post("/{notif_id}/dismiss")

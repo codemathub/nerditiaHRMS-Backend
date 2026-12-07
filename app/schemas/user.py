@@ -5,7 +5,7 @@ from pydantic import BaseModel, EmailStr
 
 
 class UserCreate(BaseModel):
-    employee_id: str
+    employee_id: Optional[str] = None
     login_user_name: str
     user_name: str
     user_email: EmailStr
@@ -25,6 +25,17 @@ class UserCreate(BaseModel):
     account_no: Optional[str] = None
     ifsc_code: Optional[str] = None
     paid_leave_balance: Decimal = Decimal("0.00")
+    half_first_work_hours: Optional[float] = None
+    half_first_start_time: Optional[str] = None
+    half_first_end_time: Optional[str] = None
+    half_first_allowed_breaks: Optional[str] = None
+    half_second_work_hours: Optional[float] = None
+    half_second_start_time: Optional[str] = None
+    half_second_end_time: Optional[str] = None
+    half_second_allowed_breaks: Optional[str] = None
+    half_day_ot_buffer_hours: Optional[float] = None
+    short_leave_ot_buffer_hours: Optional[float] = None
+    short_leave_can_cover: Optional[int] = None
 
 
 class UserUpdate(BaseModel):
@@ -46,6 +57,17 @@ class UserUpdate(BaseModel):
     account_no: Optional[str] = None
     ifsc_code: Optional[str] = None
     paid_leave_balance: Optional[Decimal] = None
+    half_first_work_hours: Optional[float] = None
+    half_first_start_time: Optional[str] = None
+    half_first_end_time: Optional[str] = None
+    half_first_allowed_breaks: Optional[str] = None
+    half_second_work_hours: Optional[float] = None
+    half_second_start_time: Optional[str] = None
+    half_second_end_time: Optional[str] = None
+    half_second_allowed_breaks: Optional[str] = None
+    half_day_ot_buffer_hours: Optional[float] = None
+    short_leave_ot_buffer_hours: Optional[float] = None
+    short_leave_can_cover: Optional[int] = None
 
 
 class UserStatusUpdate(BaseModel):

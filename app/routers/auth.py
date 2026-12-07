@@ -1,15 +1,26 @@
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
 from app.dependencies import COOKIE_NAME, get_current_user
-from app.models.user import User
-from app.schemas.auth import LoginRequest, LoginResponse, UserOut
+from app.models.user import User, UserRole
+from app.schemas.auth import LoginRequest, LoginResponse, ProfileUpdateRequest, UserOut
 from app.services.auth_service import create_access_token, verify_password
+from app.services.settings_service import get_hr_permissions, get_or_create_settings
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+async def _serialize_user_out(db: AsyncSession, user: User) -> UserOut:
+    out = UserOut.model_validate(user)
+    if user.user_type in (UserRole.MASTER_ADMIN, UserRole.HR):
+        cfg = await get_or_create_settings(db)
+        out.hr_permissions = get_hr_permissions(cfg, role=user.user_type)
+    else:
+        out.hr_permissions = None
+    return out
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -19,20 +30,26 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ):
     uname = payload.login_user_name.strip()
+    uname_low = uname.lower()
     result = await db.execute(
-        select(User).where(User.login_user_name == uname, User.user_status == 1)
+        select(User).where(
+            User.user_status == 1,
+            or_(
+                func.lower(User.login_user_name) == uname_low,
+                func.lower(User.employee_id) == uname_low,
+                func.lower(User.user_email) == uname_low,
+            ),
+        )
     )
-    user = result.scalar_one_or_none()
-    if not user or not verify_password(payload.password, user.user_salt, user.user_pass):
+    candidates = result.scalars().all()
+    user = next(
+        (u for u in candidates if verify_password(payload.password, u.user_salt, u.user_pass)),
+        None,
+    )
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password!",
-        )
-
-    if payload.client_type == "web" and user.user_type not in (1, 3):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Web Admin Panel is restricted to Admin & HR. Please use the Nerditia HRMS mobile app.",
+            detail="Invalid username, employee ID, email, or password!",
         )
 
     token = create_access_token(
@@ -53,7 +70,8 @@ async def login(
         path="/",
     )
 
-    return LoginResponse(message="Login successful", access_token=token, user=UserOut.model_validate(user))
+    user_out = await _serialize_user_out(db, user)
+    return LoginResponse(message="Login successful", access_token=token, user=user_out)
 
 
 @router.post("/logout")
@@ -63,5 +81,26 @@ async def logout(response: Response):
 
 
 @router.get("/me", response_model=UserOut)
-async def me(current_user: User = Depends(get_current_user)):
-    return UserOut.model_validate(current_user)
+async def me(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await _serialize_user_out(db, current_user)
+
+
+@router.put("/profile", response_model=UserOut)
+async def update_profile(
+    payload: ProfileUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Allows any authenticated user to update their own name, email, and phone number."""
+    if payload.user_name is not None and payload.user_name.strip():
+        current_user.user_name = payload.user_name.strip()
+    if payload.user_email is not None and payload.user_email.strip():
+        current_user.user_email = payload.user_email.strip()
+    if payload.phone_no is not None:
+        current_user.phone_no = payload.phone_no.strip()
+    await db.commit()
+    await db.refresh(current_user)
+    return await _serialize_user_out(db, current_user)

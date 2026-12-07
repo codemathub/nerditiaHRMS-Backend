@@ -8,10 +8,11 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_hr_feature, require_role, user_has_hr_feature
 from app.models.petty_cash import PettyCash, PettyCashDeposit, PettyCashOwnerExpense
 from app.models.user import User, UserRole
 from app.services.file_service import save_upload_file
+from app.services.notification_service import create_notification, notify_admins_and_permitted_hr
 
 router = APIRouter(tags=["Petty Cash"])
 
@@ -42,7 +43,7 @@ async def list_petty_cash(
     user_id: Optional[int] = Query(default=None),
     status_filter: Optional[str] = Query(default=None, alias="status"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_petty_cash")),
 ):
     stmt = select(PettyCash, User.user_name, User.employee_id).join(User, User.user_id == PettyCash.user_id)
     if month:
@@ -103,7 +104,10 @@ async def create_petty_cash(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    target_uid = user_id if (user_id and current_user.user_type in (UserRole.MASTER_ADMIN, UserRole.HR)) else current_user.user_id
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be greater than zero")
+    can_manage_pc = await user_has_hr_feature(db, current_user, "manage_petty_cash")
+    target_uid = user_id if (user_id and can_manage_pc) else current_user.user_id
     bill_path = await save_upload_file(bill, "petty_cash") if (bill and bill.filename) else None
 
     pc = PettyCash(
@@ -116,6 +120,16 @@ async def create_petty_cash(
         status="pending",
     )
     db.add(pc)
+    await db.flush()
+    await notify_admins_and_permitted_hr(
+        db,
+        from_employee_id=current_user.employee_id,
+        notif_type="petty_cash_submitted",
+        title="New Petty Cash Claim",
+        message=f"{current_user.user_name} submitted ₹{amount} for '{pc.item_name}'.",
+        reference_id=pc.id,
+        hr_permission_key="manage_petty_cash",
+    )
     await db.commit()
     await db.refresh(pc)
     return pc
@@ -125,7 +139,7 @@ async def create_petty_cash(
 async def bulk_update_petty_cash_status(
     payload: BulkStatusUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_petty_cash")),
 ):
     """Fixed SQL injection from petty-cash-list.php: uses parameterized SQLAlchemy query."""
     if payload.status not in ("pending", "approved", "rejected", "paid"):
@@ -135,15 +149,40 @@ async def bulk_update_petty_cash_status(
 
     res = await db.execute(select(PettyCash).where(PettyCash.id.in_(payload.ids)))
     items = res.scalars().all()
+    user_ids = {item.user_id for item in items if item.user_id}
+    u_map = {}
+    if user_ids:
+        u_res = await db.execute(select(User).where(User.user_id.in_(user_ids)))
+        u_map = {u.user_id: u for u in u_res.scalars().all()}
+
     for item in items:
         old_status = item.status
         item.status = payload.status
+        u = u_map.get(item.user_id)
         # Deduct from user's petty cash balance when marked paid (if not already paid)
-        if payload.status == "paid" and old_status != "paid":
-            u_res = await db.execute(select(User).where(User.user_id == item.user_id))
-            u = u_res.scalar_one_or_none()
-            if u:
-                u.petty_cash_balance = Decimal(u.petty_cash_balance) - Decimal(item.amount)
+        if payload.status == "paid" and old_status != "paid" and u:
+            u.petty_cash_balance = Decimal(u.petty_cash_balance) - Decimal(item.amount)
+        if u and u.employee_id and u.employee_id != current_user.employee_id:
+            await create_notification(
+                db,
+                from_employee_id=current_user.employee_id,
+                to_employee_id=u.employee_id,
+                notif_type="petty_cash_status",
+                title=f"Petty Cash {payload.status.title()}",
+                message=f"Your petty cash claim '{item.item_name}' (₹{item.amount}) was marked {payload.status}.",
+                reference_id=item.id,
+            )
+
+    if items:
+        await notify_admins_and_permitted_hr(
+            db,
+            from_employee_id=current_user.employee_id,
+            notif_type="petty_cash_status",
+            title=f"Petty Cash Marked {payload.status.title()}",
+            message=f"{current_user.user_name} marked {len(items)} petty cash claim(s) as {payload.status}.",
+            reference_id=items[0].id,
+            hr_permission_key="manage_petty_cash",
+        )
 
     await db.commit()
     return {"updated": len(items), "status": payload.status}
@@ -153,8 +192,10 @@ async def bulk_update_petty_cash_status(
 async def create_deposit(
     payload: DepositCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_petty_cash")),
 ):
+    if payload.amount <= 0:
+        raise HTTPException(status_code=400, detail="Deposit amount must be greater than zero")
     u_res = await db.execute(select(User).where(User.user_id == payload.user_id))
     u = u_res.scalar_one_or_none()
     if not u:
@@ -194,6 +235,8 @@ async def create_owner_expense(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role(UserRole.MASTER_ADMIN)),
 ):
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be greater than zero")
     bill_path = await save_upload_file(bill, "petty_cash") if (bill and bill.filename) else None
     exp = PettyCashOwnerExpense(
         user_id=current_user.user_id,

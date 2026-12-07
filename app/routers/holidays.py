@@ -8,9 +8,9 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_hr_feature
 from app.models.holiday import Holiday
-from app.models.user import User, UserRole
+from app.models.user import User
 from app.schemas.leave import HolidayCreate, HolidayOut
 
 router = APIRouter(prefix="/holidays", tags=["Holidays"])
@@ -20,10 +20,13 @@ router = APIRouter(prefix="/holidays", tags=["Holidays"])
 async def list_holidays(
     month: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
     year: Optional[int] = Query(default=None),
+    type: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     stmt = select(Holiday)
+    if type:
+        stmt = stmt.where(Holiday.type == type)
     if month:
         y, m = map(int, month.split("-"))
         last_day = calendar.monthrange(y, m)[1]
@@ -39,7 +42,7 @@ async def list_holidays(
 async def create_holiday(
     payload: HolidayCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_leaves")),
 ):
     hol = Holiday(holiday_date=payload.holiday_date, title=payload.title.strip(), type=payload.type)
     db.add(hol)
@@ -52,7 +55,7 @@ async def create_holiday(
 async def delete_holiday(
     holiday_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_leaves")),
 ):
     res = await db.execute(select(Holiday).where(Holiday.id == holiday_id))
     hol = res.scalar_one_or_none()
@@ -68,7 +71,7 @@ async def import_public_holidays(
     year: int = Query(default_factory=lambda: date.today().year),
     country_code: str = Query(default="IN"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_leaves")),
 ):
     """Fetch public holidays (Nager.Date API with Google Indian Holidays ICS fallback for IN)."""
     cc = country_code.upper()

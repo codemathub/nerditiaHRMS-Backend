@@ -10,8 +10,22 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Environment file (keep .env.example)
-# .env
+# Environment files (keep .env.example)
+.env
+.env.*
+!.env.example
+
+# Local databases & backups
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+backups/
+
+# User uploads (keep default logos only)
+uploads/*
+!uploads/logos/
 
 # IDE & OS
 .vscode/

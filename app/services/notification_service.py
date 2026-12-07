@@ -7,6 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.device_token import DeviceToken
 from app.models.notification import Notification
+from app.models.user import User, UserRole
+from app.services.settings_service import get_hr_permissions, get_or_create_settings
+from app.services.sync_service import bump_domains
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +63,7 @@ async def create_notification(
         is_dismissed=0,
     )
     db.add(notif)
+    bump_domains("notifications")
 
     # Deliver push notification to registered devices in background
     try:
@@ -80,3 +84,63 @@ async def create_notification(
         logger.warning(f"Error querying device tokens: {ex}")
 
     return notif
+
+
+async def notify_admins_and_permitted_hr(
+    db: AsyncSession,
+    from_employee_id: str,
+    notif_type: str,
+    title: str,
+    message: str,
+    reference_id: Optional[int] = None,
+    hr_permission_key: Optional[str] = None,
+    extra_recipients: Optional[list[str]] = None,
+    exclude_employee_ids: Optional[set[str]] = None,
+) -> list[Notification]:
+    """
+    Notify Master Admins (always) and HR users ONLY if Admin granted `hr_permission_key`,
+    plus any explicit `extra_recipients` (e.g., assigning manager). Deduplicates recipients.
+    """
+    excluded = set(exclude_employee_ids) if exclude_employee_ids is not None else {from_employee_id}
+    res = await db.execute(
+        select(User).where(
+            User.user_status == 1,
+            User.user_type.in_([UserRole.MASTER_ADMIN, UserRole.HR]),
+        )
+    )
+    admin_hr_users = res.scalars().all()
+
+    hr_perms: dict[str, bool] = {}
+    if hr_permission_key:
+        app_cfg = await get_or_create_settings(db)
+        hr_perms = get_hr_permissions(app_cfg, role=UserRole.HR)
+
+    recipients: list[str] = []
+    seen: set[str] = set()
+    for u in admin_hr_users:
+        eid = u.employee_id
+        if eid in excluded or eid in seen:
+            continue
+        if int(u.user_type) == UserRole.HR and hr_permission_key and not hr_perms.get(hr_permission_key, False):
+            continue
+        seen.add(eid)
+        recipients.append(eid)
+
+    for eid in (extra_recipients or []):
+        if eid and eid not in excluded and eid not in seen:
+            seen.add(eid)
+            recipients.append(eid)
+
+    created: list[Notification] = []
+    for target_eid in recipients:
+        n = await create_notification(
+            db,
+            from_employee_id=from_employee_id,
+            to_employee_id=target_eid,
+            notif_type=notif_type,
+            title=title,
+            message=message,
+            reference_id=reference_id,
+        )
+        created.append(n)
+    return created

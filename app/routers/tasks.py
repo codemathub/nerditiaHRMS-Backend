@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_hr_feature, user_has_hr_feature
 from app.models.eod_report import EODReport
 from app.models.leave_request import LeaveRequest
 from app.models.petty_cash import PettyCash
@@ -15,7 +15,7 @@ from app.models.task import Task
 from app.models.user import User, UserRole
 from app.services.email_service import send_email
 from app.services.file_service import save_multiple_files
-from app.services.notification_service import create_notification
+from app.services.notification_service import create_notification, notify_admins_and_permitted_hr
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
@@ -38,11 +38,13 @@ async def dashboard_summary(
     pending_leaves = 0
     pending_petty_cash = 0
     today_eods_count = 0
-    if current_user.user_type in (UserRole.MASTER_ADMIN, UserRole.HR, UserRole.MANAGER):
+    if await user_has_hr_feature(db, current_user, "manage_leaves", allow_manager=True):
         lr_res = await db.execute(select(LeaveRequest).where(LeaveRequest.status == "pending"))
         pending_leaves = len(lr_res.scalars().all())
+    if await user_has_hr_feature(db, current_user, "manage_petty_cash", allow_manager=True):
         pc_res = await db.execute(select(PettyCash).where(PettyCash.status == "pending"))
         pending_petty_cash = len(pc_res.scalars().all())
+    if await user_has_hr_feature(db, current_user, "view_eod_reports", allow_manager=True):
         eod_all_res = await db.execute(select(EODReport).where(EODReport.report_date == today))
         today_eods_count = len(eod_all_res.scalars().all())
 
@@ -95,7 +97,7 @@ async def task_dashboard_stats(
     current_user: User = Depends(get_current_user),
 ):
     stmt = select(Task)
-    if current_user.user_type not in (UserRole.MASTER_ADMIN, UserRole.MANAGER):
+    if not await user_has_hr_feature(db, current_user, "manage_tasks", allow_manager=True):
         stmt = stmt.where(Task.assigned_to == current_user.employee_id)
     res = await db.execute(stmt)
     tasks = res.scalars().all()
@@ -132,7 +134,7 @@ async def list_tasks(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     assigned_to: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.MANAGER)),
+    current_user: User = Depends(require_hr_feature("manage_tasks", allow_manager=True)),
 ):
     stmt = select(Task, User.user_name).outerjoin(User, User.employee_id == Task.assigned_to)
     if status_filter:
@@ -151,7 +153,7 @@ async def create_task(
     due_date: Optional[date] = Form(default=None),
     files: List[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.MANAGER)),
+    current_user: User = Depends(require_hr_feature("manage_tasks", allow_manager=True)),
 ):
     saved_docs = await save_multiple_files(files, "documents")
     task = Task(
@@ -206,7 +208,7 @@ async def get_task(
         raise HTTPException(status_code=404, detail="Task not found")
     task, uname = row
 
-    if current_user.user_type not in (UserRole.MASTER_ADMIN, UserRole.MANAGER):
+    if not await user_has_hr_feature(db, current_user, "manage_tasks", allow_manager=True):
         if task.assigned_to != current_user.employee_id:
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
@@ -223,7 +225,7 @@ async def update_task(
     status: Optional[str] = Form(default=None),
     files: List[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.MANAGER)),
+    current_user: User = Depends(require_hr_feature("manage_tasks", allow_manager=True)),
 ):
     res = await db.execute(select(Task).where(Task.task_id == task_id))
     task = res.scalar_one_or_none()
@@ -259,7 +261,7 @@ async def update_task_status(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    is_admin = current_user.user_type in (UserRole.MASTER_ADMIN, UserRole.MANAGER)
+    is_admin = await user_has_hr_feature(db, current_user, "manage_tasks", allow_manager=True)
     if not is_admin and task.assigned_to != current_user.employee_id:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
@@ -271,6 +273,36 @@ async def update_task_status(
         raise HTTPException(status_code=403, detail="Employees can only set pending, in_progress, or submitted")
 
     task.status = payload.status
+
+    extra = []
+    if task.assigned_by:
+        assigner_res = await db.execute(select(User.employee_id).where(User.user_id == task.assigned_by))
+        assigner_eid = assigner_res.scalar_one_or_none()
+        if assigner_eid:
+            extra.append(assigner_eid)
+
+    if task.assigned_to and task.assigned_to != current_user.employee_id:
+        await create_notification(
+            db,
+            from_employee_id=current_user.employee_id,
+            to_employee_id=task.assigned_to,
+            notif_type="task_status_updated",
+            title=f"Task Marked {payload.status.replace('_', ' ').title()}",
+            message=f"{current_user.user_name} updated '{task.task_title}' to {payload.status.replace('_', ' ')}.",
+            reference_id=task.task_id,
+        )
+
+    await notify_admins_and_permitted_hr(
+        db,
+        from_employee_id=current_user.employee_id,
+        notif_type="task_completed" if payload.status == "completed" else "task_status_updated",
+        title=f"Task {payload.status.replace('_', ' ').title()}",
+        message=f"{current_user.user_name} updated task #{task.task_id} ({task.task_title}) to {payload.status.replace('_', ' ')}.",
+        reference_id=task.task_id,
+        hr_permission_key="manage_tasks",
+        extra_recipients=extra,
+    )
+
     await db.commit()
     await db.refresh(task)
     return _serialize_task(task)
@@ -282,7 +314,7 @@ async def mark_task_revision(
     revision_note: str = Form(...),
     files: List[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.MANAGER)),
+    current_user: User = Depends(require_hr_feature("manage_tasks", allow_manager=True)),
 ):
     res = await db.execute(select(Task).where(Task.task_id == task_id))
     task = res.scalar_one_or_none()
@@ -305,6 +337,62 @@ async def mark_task_revision(
             message=f"Revision requested on '{task.task_title}': {revision_note[:100]}",
             reference_id=task.task_id,
         )
+
+    await db.commit()
+    await db.refresh(task)
+    return _serialize_task(task)
+
+
+@router.post("/{task_id}/submit")
+async def submit_task_with_proof(
+    task_id: int,
+    submission_note: Optional[str] = Form(default=None),
+    proof_link: Optional[str] = Form(default=None),
+    files: List[UploadFile] = File(default=[]),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    res = await db.execute(select(Task).where(Task.task_id == task_id))
+    task = res.scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    is_admin = await user_has_hr_feature(db, current_user, "manage_tasks", allow_manager=True)
+    if not is_admin and task.assigned_to != current_user.employee_id:
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+
+    new_docs = await save_multiple_files(files, "documents")
+    existing_docs = _parse_docs(task.documents)
+    if proof_link and proof_link.strip():
+        existing_docs.append(proof_link.strip())
+    if new_docs:
+        existing_docs.extend(new_docs)
+
+    task.documents = json.dumps(existing_docs) if existing_docs else None
+    if submission_note and submission_note.strip():
+        append_str = f"\n\n[Submission Note by {current_user.user_name}]: {submission_note.strip()}"
+        task.task_description = (task.task_description or "") + append_str
+
+    task.status = "submitted"
+
+    # Notify assigner + Master Admin + HR permitted for manage_tasks
+    extra = []
+    if task.assigned_by:
+        assigner_res = await db.execute(select(User.employee_id).where(User.user_id == task.assigned_by))
+        assigner_eid = assigner_res.scalar_one_or_none()
+        if assigner_eid:
+            extra.append(assigner_eid)
+
+    await notify_admins_and_permitted_hr(
+        db,
+        from_employee_id=current_user.employee_id,
+        notif_type="task_submitted",
+        title="Task Submitted for Review",
+        message=f"{current_user.user_name} has submitted task #{task.task_id}: {task.task_title}",
+        reference_id=task.task_id,
+        hr_permission_key="manage_tasks",
+        extra_recipients=extra,
+    )
 
     await db.commit()
     await db.refresh(task)

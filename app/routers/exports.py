@@ -9,9 +9,9 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import require_role
+from app.dependencies import require_hr_feature
 from app.models.petty_cash import PettyCash
-from app.models.user import User, UserRole
+from app.models.user import User
 
 router = APIRouter(prefix="/export", tags=["Exports"])
 
@@ -21,7 +21,7 @@ async def export_petty_cash_csv(
     month: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
     user_id: Optional[int] = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_petty_cash")),
 ):
     stmt = select(PettyCash, User.user_name, User.employee_id).join(User, User.user_id == PettyCash.user_id)
     if month:
@@ -36,15 +36,20 @@ async def export_petty_cash_csv(
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["ID", "Employee ID", "Employee Name", "Item Name", "Amount", "Purchase Date", "Status", "Created At"])
+
+    def _safe_csv_cell(val: object) -> str:
+        s = "" if val is None else str(val)
+        return f"'{s}" if s and s[0] in ("=", "+", "-", "@", "\t", "\r") else s
+
     for pc, uname, emp_id in res.all():
         writer.writerow([
             pc.id,
-            emp_id,
-            uname,
-            pc.item_name,
+            _safe_csv_cell(emp_id),
+            _safe_csv_cell(uname),
+            _safe_csv_cell(pc.item_name),
             f"{float(pc.amount):.2f}",
             pc.purchase_date.isoformat() if pc.purchase_date else "",
-            pc.status,
+            _safe_csv_cell(pc.status),
             pc.created_at.isoformat() if pc.created_at else "",
         ])
 

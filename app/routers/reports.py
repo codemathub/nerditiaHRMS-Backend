@@ -5,9 +5,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_hr_feature
 from app.models.user import User, UserRole
 from app.services.salary_service import compute_employee_monthly_report
+from app.services.settings_service import (
+    get_company_break_hours,
+    get_or_create_settings,
+    get_ot_buffer_hours,
+    get_target_productive_hours,
+)
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
@@ -35,7 +41,7 @@ async def admin_salary_report(
     month: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
     employee_id: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN)),
+    current_user: User = Depends(require_hr_feature("view_salary_report")),
 ):
     year, mon = _parse_month(month)
     stmt = select(User).where(User.user_type != UserRole.MASTER_ADMIN, User.user_status == 1)
@@ -53,8 +59,17 @@ async def admin_salary_report(
         grand_total_salary += rep["total_salary"]
         reports.append(rep)
 
+    app_cfg = await get_or_create_settings(db)
+    t_prod = get_target_productive_hours(app_cfg)
+    comp_brk = get_company_break_hours(app_cfg)
+    ot_buf = get_ot_buffer_hours(app_cfg)
+
     return {
         "month": f"{year:04d}-{mon:02d}",
+        "target_productive_hours": round(t_prod, 2),
+        "company_break_hours": round(comp_brk, 2),
+        "ot_buffer_hours": round(ot_buf, 2),
+        "shift_hours": round(t_prod + comp_brk, 2),
         "employee_count": len(reports),
         "grand_total_salary": grand_total_salary,
         "employees": reports,

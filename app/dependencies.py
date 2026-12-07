@@ -4,8 +4,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.services.auth_service import decode_access_token
+from app.services.settings_service import get_hr_permissions, get_or_create_settings
 
 
 COOKIE_NAME = "nerditia_access_token"
@@ -57,3 +58,38 @@ def require_role(*allowed_roles: int) -> Callable:
         return current_user
 
     return role_checker
+
+
+async def user_has_hr_feature(
+    db: AsyncSession,
+    current_user: User,
+    feature_key: str,
+    *,
+    allow_manager: bool = False,
+) -> bool:
+    """Return True if current_user is Master Admin, optional Manager, or HR with feature enabled."""
+    if current_user.user_type == UserRole.MASTER_ADMIN:
+        return True
+    if allow_manager and current_user.user_type == UserRole.MANAGER:
+        return True
+    if current_user.user_type == UserRole.HR:
+        cfg = await get_or_create_settings(db)
+        return bool(get_hr_permissions(cfg).get(feature_key, False))
+    return False
+
+
+def require_hr_feature(feature_key: str, *, allow_manager: bool = False) -> Callable:
+    """FastAPI dependency enforcing Master Admin, optional Manager, or toggled HR feature permission."""
+
+    async def feature_checker(
+        db: AsyncSession = Depends(get_db),
+        current_user: User = Depends(get_current_user),
+    ) -> User:
+        if not await user_has_hr_feature(db, current_user, feature_key, allow_manager=allow_manager):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient permissions for this feature",
+            )
+        return current_user
+
+    return feature_checker

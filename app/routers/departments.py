@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_hr_feature, require_role
 from app.models.department import Department, Designation
 from app.models.user import User, UserRole
 
@@ -49,7 +49,7 @@ async def list_departments(
 async def create_department(
     payload: DepartmentCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_users")),
 ):
     name = payload.name.strip()
     dup = await db.execute(select(Department).where(Department.name == name))
@@ -94,7 +94,7 @@ async def list_designations(
 async def create_designation(
     payload: DesignationCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_users")),
 ):
     dept_res = await db.execute(select(Department).where(Department.id == payload.department_id))
     if not dept_res.scalar_one_or_none():
@@ -119,7 +119,7 @@ async def create_designation(
 async def delete_designation(
     desig_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role(UserRole.MASTER_ADMIN, UserRole.HR)),
+    current_user: User = Depends(require_hr_feature("manage_users")),
 ):
     res = await db.execute(select(Designation).where(Designation.id == desig_id))
     desig = res.scalar_one_or_none()

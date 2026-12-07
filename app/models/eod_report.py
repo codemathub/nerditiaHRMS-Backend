@@ -17,4 +17,5 @@ class EODReport(Base):
     )
     report_date: Mapped[date] = mapped_column(Date, nullable=False)
     work_done: Mapped[str] = mapped_column(Text, nullable=False)
+    attachment_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime, server_default=func.now(), nullable=True)

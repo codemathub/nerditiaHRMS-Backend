@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
-from sqlalchemy import Date, DateTime, Integer, Numeric, SmallInteger, String, func
+from sqlalchemy import Date, DateTime, Float, Integer, Numeric, SmallInteger, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
@@ -54,3 +54,15 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     paid_leave_balance: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
     petty_cash_balance: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
+    # Optional per-employee policy overrides (None = use company Admin Settings)
+    half_first_work_hours: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    half_first_start_time: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    half_first_end_time: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    half_first_allowed_breaks: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    half_second_work_hours: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    half_second_start_time: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    half_second_end_time: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    half_second_allowed_breaks: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    half_day_ot_buffer_hours: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_leave_ot_buffer_hours: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    short_leave_can_cover: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

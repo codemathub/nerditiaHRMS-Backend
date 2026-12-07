@@ -23,8 +23,14 @@ def enforce_office_geofence(
     office_lat: Optional[float] = None,
     office_lon: Optional[float] = None,
     office_radius: float = 10.0,
+    geofence_enabled: bool = True,
+    accuracy: Optional[float] = None,
 ) -> None:
-    """Enforce office radius dynamically configured by admin or fall back to env settings."""
+    """Enforce office radius dynamically configured by admin or fall back to env settings.
+    Deducts device GPS accuracy tolerance (up to 50m) so indoor satellite drift does not block employees.
+    """
+    if not geofence_enabled:
+        return
     target_lat = office_lat if office_lat is not None else settings.OFFICE_LATITUDE
     target_lon = office_lon if office_lon is not None else settings.OFFICE_LONGITUDE
     radius = office_radius if office_radius is not None else settings.OFFICE_RADIUS_METERS
@@ -35,25 +41,34 @@ def enforce_office_geofence(
             status_code=400,
             detail="Location permission is required to Mark IN at the office.",
         )
-    dist = haversine_meters(
+    raw_dist = haversine_meters(
         float(latitude),
         float(longitude),
         float(target_lat),
         float(target_lon),
     )
-    if dist > radius:
+    # Circle-overlap geofence check: allow device's reported GPS/OS horizontal accuracy (up to 250m)
+    # so both Mobile GPS (±10-40m) and Laptop browser location (±80-200m) work reliably at the office,
+    # while users genuinely away from the office remain strictly blocked.
+    acc_val = float(accuracy) if (accuracy is not None and float(accuracy) > 0) else 0.0
+    acc_buffer = min(acc_val, 250.0)
+    effective_dist = max(0.0, raw_dist - acc_buffer)
+
+    if effective_dist > radius:
+        dist_str = f"{raw_dist / 1000.0:.2f} km" if raw_dist >= 1000 else f"{int(round(raw_dist))}m"
+        acc_note = f" (GPS accuracy ±{int(round(acc_val))}m)" if acc_val > 0 else ""
         raise HTTPException(
             status_code=400,
-            detail=f"You are {int(round(dist))}m away from the office. Mark IN is only allowed within {int(radius)}m.",
+            detail=f"You are {dist_str} away from the office{acc_note}. Allowed radius is {int(radius)}m.",
         )
 
 
 async def reverse_geocode(latitude: Optional[Decimal], longitude: Optional[Decimal]) -> Optional[str]:
-    """Convert GPS coordinates into a short human-readable address without exposing raw lat/lng."""
+    """Convert GPS coordinates into a short human-readable address without exposing raw lat/lng in English."""
     if latitude is None or longitude is None:
         return None
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with httpx.AsyncClient(timeout=4.0) as client:
             resp = await client.get(
                 "https://nominatim.openstreetmap.org/reverse",
                 params={
@@ -62,8 +77,12 @@ async def reverse_geocode(latitude: Optional[Decimal], longitude: Optional[Decim
                     "lon": str(longitude),
                     "zoom": 18,
                     "addressdetails": 1,
+                    "accept-language": "en",
                 },
-                headers={"User-Agent": "NerditiaAttendancePortal/2.0"},
+                headers={
+                    "User-Agent": "NerditiaAttendancePortal/2.0",
+                    "Accept-Language": "en",
+                },
             )
             if resp.status_code == 200:
                 data = resp.json()

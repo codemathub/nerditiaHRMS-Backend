@@ -116,9 +116,10 @@ async def download_graphic(
     if not g:
         raise HTTPException(status_code=404, detail="Graphic not found")
     imgs = _parse_images(g.images)
-    if not imgs or index >= len(imgs):
+    if index < 0 or not imgs or index >= len(imgs):
         raise HTTPException(status_code=404, detail="Image file not found")
-    file_path = settings.upload_path / imgs[index]
-    if not file_path.exists():
+    upload_root = settings.upload_path.resolve()
+    file_path = (upload_root / imgs[index]).resolve()
+    if upload_root not in file_path.parents or not file_path.is_file():
         raise HTTPException(status_code=404, detail="File missing on disk")
     return FileResponse(path=str(file_path), filename=file_path.name)
