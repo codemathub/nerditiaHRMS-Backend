@@ -29,8 +29,19 @@ def is_b2_enabled() -> bool:
 def _get_s3_client():
     global _s3_client
     if _s3_client is None:
+        import inspect
         import boto3
         from botocore.config import Config
+
+        cfg_kwargs = {
+            "signature_version": "s3v4",
+            "s3": {"addressing_style": "path"},
+        }
+        sig = inspect.signature(Config)
+        if "request_checksum_calculation" in sig.parameters:
+            cfg_kwargs["request_checksum_calculation"] = "when_required"
+        if "response_checksum_validation" in sig.parameters:
+            cfg_kwargs["response_checksum_validation"] = "when_required"
 
         _s3_client = boto3.client(
             "s3",
@@ -38,7 +49,7 @@ def _get_s3_client():
             region_name=(settings.B2_REGION or "us-east-005").strip(),
             aws_access_key_id=settings.B2_KEY_ID.strip(),
             aws_secret_access_key=settings.B2_APP_KEY.strip(),
-            config=Config(signature_version="s3v4"),
+            config=Config(**cfg_kwargs),
         )
     return _s3_client
 
