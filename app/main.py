@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import inspect, text
 
 from app.config import settings
@@ -12,6 +12,7 @@ from app.database import Base, engine
 import app.models  # noqa: F401
 from app.services.backup_service import run_daily_backup_loop
 from app.services.checkout_reminder_service import run_checkout_reminder_loop
+from app.services.file_service import is_b2_enabled, read_b2_file
 from app.services.sync_service import bump_for_path, signal_shutdown
 from app.routers import (
     admin_settings,
@@ -152,16 +153,27 @@ INLINE_SAFE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf"}
 
 @app.get("/uploads/{file_path:path}")
 async def serve_upload(file_path: str):
-    """Serve uploaded files with path-traversal protection and XSS-safe headers."""
+    """Serve uploaded files from local disk or Backblaze B2 with path-traversal protection."""
     upload_root = settings.upload_path.resolve()
     target = (upload_root / file_path).resolve()
-    if upload_root not in target.parents or not target.is_file():
+    if upload_root not in target.parents:
         raise HTTPException(status_code=404, detail="File not found")
+
     ext = target.suffix.lower()
     headers = {"X-Content-Type-Options": "nosniff"}
     if ext not in INLINE_SAFE_EXTENSIONS:
         headers["Content-Disposition"] = f'attachment; filename="{target.name}"'
-    return FileResponse(path=str(target), headers=headers)
+
+    if target.is_file():
+        return FileResponse(path=str(target), headers=headers)
+
+    if is_b2_enabled():
+        b2_obj = await read_b2_file(file_path)
+        if b2_obj is not None:
+            data, ctype = b2_obj
+            return Response(content=data, media_type=ctype, headers=headers)
+
+    raise HTTPException(status_code=404, detail="File not found")
 
 app.include_router(auth.router, prefix="/api")
 app.include_router(users.router, prefix="/api")

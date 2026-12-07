@@ -1,7 +1,7 @@
 import json
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +10,7 @@ from app.database import get_db
 from app.dependencies import require_role
 from app.models.graphic_upload import GraphicUpload
 from app.models.user import User, UserRole
-from app.services.file_service import save_multiple_files
+from app.services.file_service import is_b2_enabled, read_b2_file, save_multiple_files
 
 router = APIRouter(prefix="/graphics", tags=["Graphics"])
 
@@ -120,6 +120,17 @@ async def download_graphic(
         raise HTTPException(status_code=404, detail="Image file not found")
     upload_root = settings.upload_path.resolve()
     file_path = (upload_root / imgs[index]).resolve()
-    if upload_root not in file_path.parents or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="File missing on disk")
-    return FileResponse(path=str(file_path), filename=file_path.name)
+    if upload_root not in file_path.parents:
+        raise HTTPException(status_code=404, detail="File not found")
+    if file_path.is_file():
+        return FileResponse(path=str(file_path), filename=file_path.name)
+    if is_b2_enabled():
+        b2_obj = await read_b2_file(imgs[index])
+        if b2_obj is not None:
+            data, ctype = b2_obj
+            return Response(
+                content=data,
+                media_type=ctype,
+                headers={"Content-Disposition": f'attachment; filename="{file_path.name}"'},
+            )
+    raise HTTPException(status_code=404, detail="File missing")

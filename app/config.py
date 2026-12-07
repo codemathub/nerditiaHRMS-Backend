@@ -20,6 +20,14 @@ class Settings(BaseSettings):
     OFFICE_RADIUS_METERS: float = 10.0
     RESEND_API_KEY: Optional[str] = None
     RESEND_FROM_EMAIL: str = ""
+    B2_ENDPOINT: str = ""
+    B2_REGION: str = ""
+    B2_KEY_ID: str = ""
+    B2_KEY_NAME: str = ""
+    B2_APP_KEY: str = ""
+    B2_BUCKET_NAME: str = ""
+    B2_PUBLIC_URL: str = ""
+    B2_FOLDER: str = ""
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
