@@ -55,6 +55,8 @@ def _sync_ensure_columns(sync_conn):
             ("leave_status", "VARCHAR(20)"),
             ("missed_punch_warning_no", "INTEGER DEFAULT 0"),
             ("missed_punch_penalty_hours", "FLOAT DEFAULT 0.0"),
+            ("break_deduction_hours", "FLOAT DEFAULT 0.0"),
+            ("break_deduction_reason", "TEXT"),
         ],
         "app_settings": [
             ("missed_punch_max_free", "INTEGER DEFAULT 3"),

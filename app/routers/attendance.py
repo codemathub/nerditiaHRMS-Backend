@@ -15,6 +15,7 @@ from app.services.attendance_service import (
     apply_grace_period,
     check_breaks_unlocked,
     compute_attendance_hours,
+    compute_break_overage_deduction,
     finalize_active_break_for_checkout,
     finalize_break,
     finalize_expired_break,
@@ -29,7 +30,11 @@ from app.services.attendance_service import (
     get_total_break_seconds,
     is_break_used,
 )
-from app.services.location_service import enforce_office_geofence, reverse_geocode
+from app.services.location_service import (
+    enforce_office_geofence,
+    is_within_office_geofence,
+    reverse_geocode,
+)
 from app.services.notification_service import create_notification
 from app.services.settings_service import (
     get_company_break_hours,
@@ -154,12 +159,7 @@ async def get_today_attendance(
     att = res.scalar_one_or_none()
     now = get_local_now()
     app_cfg = await get_or_create_settings(db)
-    auto_closed_type = await _auto_close_expired_break(
-        db, att, now, app_cfg=app_cfg, emp=current_user, notify=True
-    )
-    if auto_closed_type:
-        await db.commit()
-        await db.refresh(att)
+    auto_closed_type = None
 
     target_prod = get_target_productive_hours(app_cfg, current_user)
     ot_buf = get_ot_buffer_hours(app_cfg)
@@ -482,10 +482,7 @@ async def take_break(
         geofence_enabled=bool(getattr(app_cfg, "geofence_enabled", 1)),
         accuracy=payload.accuracy,
     )
-    # Auto-close an already expired break cleanly before checking availability
-    await _auto_close_expired_break(db, att, now, app_cfg=app_cfg, emp=current_user, notify=True)
-
-    if getattr(att, "active_break_type", None) or (att.break_ended_at and now < att.break_ended_at):
+    if getattr(att, "active_break_type", None):
         raise HTTPException(status_code=400, detail="End your active break first before starting another")
 
     allowed_breaks = get_allowed_breaks_for_day(att, app_cfg, emp=current_user)
@@ -508,10 +505,19 @@ async def take_break(
     if is_break_used(att, btype):
         raise HTTPException(status_code=400, detail=f"{btype.title()} break already used today")
 
-    # Real break duration = base allowance + same-day carryover from earlier shorter breaks today ONLY
+    # Real break duration = base allowance + carryover - any earlier overage deductions today
+    break_summary = get_break_summary(att, app_cfg, emp=current_user)
     base_sec = get_break_duration_minutes(btype, app_cfg) * 60
-    carryover_sec = get_break_carryover_seconds(att, app_cfg, emp=current_user)
-    allowed_sec = base_sec + carryover_sec
+    carryover_sec = int(break_summary.get("carryover_seconds") or 0)
+    if carryover_sec > 0:
+        allowed_sec = base_sec + carryover_sec
+    else:
+        allowed_sec = int(break_summary["slots"][btype]["available_seconds"])
+    if allowed_sec <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{_BREAK_LABELS.get(btype, btype.title())} time was already used up by extra break time taken earlier today.",
+        )
 
     att.active_break_type = btype
     att.break_started_at = now
@@ -556,7 +562,7 @@ async def warn_break_ending(
         employee_id=current_user.employee_id,
         notif_type="break_ending_soon",
         title=f"{label} Ending Soon",
-        message=f"Your {label} has {rem}s left. Please end your break or it will auto-close when time ends.",
+        message=f"Your {label} has {rem}s left. Please end your break when you return to work.",
         att=att,
     )
     if created:
@@ -582,25 +588,42 @@ async def end_break(
     if not att or not att.in_time:
         raise HTTPException(status_code=400, detail="No active attendance record")
 
+    is_auto = auto is True
     app_cfg = await get_or_create_settings(db)
-    if not auto:
+    geofence_on = bool(getattr(app_cfg, "geofence_enabled", 1))
+    if is_auto:
+        # Auto-end ONLY when geofence is enabled AND device GPS is inside admin-set office location
+        inside_office = is_within_office_geofence(
+            payload.latitude if payload else None,
+            payload.longitude if payload else None,
+            office_lat=app_cfg.office_latitude,
+            office_lon=app_cfg.office_longitude,
+            office_radius=app_cfg.office_radius_meters,
+            geofence_enabled=geofence_on,
+            accuracy=payload.accuracy if payload else None,
+        )
+        if not inside_office:
+            return AttendanceOut.model_validate(att)
+    else:
         enforce_office_geofence(
             payload.latitude if payload else None,
             payload.longitude if payload else None,
             office_lat=app_cfg.office_latitude,
             office_lon=app_cfg.office_longitude,
             office_radius=app_cfg.office_radius_meters,
-            geofence_enabled=bool(getattr(app_cfg, "geofence_enabled", 1)),
+            geofence_enabled=geofence_on,
             accuracy=payload.accuracy if payload else None,
         )
 
     now = get_local_now()
     prev_type = getattr(att, "active_break_type", None)
     if prev_type:
-        was_expired = bool(att.break_ended_at and now >= att.break_ended_at)
-        finalize_break(att, now, cap_at_scheduled=True)
-        await _recompute_if_checked_out(db, att, emp=current_user)
-        if auto or was_expired:
+        finalize_break(att, now, cap_at_scheduled=is_auto)
+        deduct_hrs, deduct_reason = compute_break_overage_deduction(att, app_cfg=app_cfg, emp=current_user)
+        att.break_deduction_hours = deduct_hrs
+        att.break_deduction_reason = deduct_reason
+        await _recompute_if_checked_out(db, att, app_cfg=app_cfg, emp=current_user)
+        if is_auto:
             label = _BREAK_LABELS.get(prev_type, "Break")
             used_sec = get_slot_used_seconds(att, prev_type)
             mins_lbl = f"{max(1, int(round(used_sec / 60.0)))}m" if used_sec > 0 else "allowed time"
@@ -612,7 +635,7 @@ async def end_break(
                 message=f"Your {label} reached its {mins_lbl} limit and was automatically closed. Work time resumed.",
                 att=att,
             )
-    elif auto:
+    elif is_auto:
         # Idempotent return when auto-close is triggered concurrently by another tab or device
         return AttendanceOut.model_validate(att)
     else:
@@ -637,8 +660,6 @@ async def break_remaining(
     )
     att = res.scalar_one_or_none()
     now = get_local_now()
-    if att and await _auto_close_expired_break(db, att, now, emp=current_user, notify=True):
-        await db.commit()
     rem = get_break_remaining_seconds(att, now) if att else 0
     return {"remaining_seconds": rem}
 

@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
-from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, Numeric, SmallInteger, String, UniqueConstraint
+from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, Numeric, SmallInteger, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
@@ -56,3 +56,5 @@ class Attendance(Base):
     out_location: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     missed_punch_warning_no: Mapped[int] = mapped_column(Integer, nullable=True, default=0)
     missed_punch_penalty_hours: Mapped[float] = mapped_column(Float, nullable=True, default=0.0)
+    break_deduction_hours: Mapped[float] = mapped_column(Float, nullable=True, default=0.0)
+    break_deduction_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

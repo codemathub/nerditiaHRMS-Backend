@@ -261,12 +261,10 @@ def finalize_expired_break(att: Optional[Attendance], now: Optional[datetime] = 
 
 
 def finalize_active_break_for_checkout(att: Optional[Attendance], checkout_at: datetime) -> bool:
-    """Finalize any open/expired break before computing shift worked, productive, and OT hours."""
+    """Finalize any open break on checkout using real elapsed duration (no forced cap)."""
     if not att or not getattr(att, "active_break_type", None):
         return False
-    if finalize_expired_break(att, checkout_at):
-        return True
-    return finalize_break(att, checkout_at, cap_at_scheduled=True)
+    return finalize_break(att, checkout_at, cap_at_scheduled=False)
 
 
 def get_break_carryover_seconds(att: Optional[Attendance], app_cfg, emp=None) -> int:
@@ -296,11 +294,80 @@ def get_break_carryover_seconds(att: Optional[Attendance], app_cfg, emp=None) ->
     return max(0, completed_quota_sec - completed_used_sec)
 
 
-def get_break_summary(att: Optional[Attendance], app_cfg, emp=None) -> Dict:
-    """Build detailed per-break usage & same-day carryover summary for UI display."""
+def compute_break_overage_deduction(
+    att: Optional[Attendance],
+    app_cfg,
+    emp=None,
+) -> Tuple[float, Optional[str]]:
+    """
+    Calculate extra break time beyond the day's total allowed break pool.
+    Extra time on any break is first absorbed by remaining unused breaks;
+    any excess beyond all allowed breaks is deducted from productive hours.
+    """
+    if not att:
+        return 0.0, None
     allowed = get_allowed_breaks_for_day(att, app_cfg, emp=emp)
-    carryover_sec = get_break_carryover_seconds(att, app_cfg, emp=emp)
+    if not allowed:
+        return 0.0, None
+
+    labels = {"lunch": "Lunch", "power1": "Power 1", "power2": "Power 2"}
+    total_quota_sec = sum(get_break_duration_minutes(b, app_cfg) * 60 for b in allowed)
+    total_used_sec = sum(get_slot_used_seconds(att, b) for b in allowed)
+    excess_sec = max(0, total_used_sec - total_quota_sec)
+    if excess_sec <= 0:
+        return 0.0, None
+
+    deduct_hrs = round(excess_sec / 3600.0, 2)
+    if deduct_hrs <= 0:
+        return 0.0, None
+
+    exceeded_parts = []
+    total_slot_overage_sec = 0
+    for b in allowed:
+        base_sec = get_break_duration_minutes(b, app_cfg) * 60
+        used_sec = get_slot_used_seconds(att, b)
+        if used_sec > base_sec:
+            extra_sec = used_sec - base_sec
+            total_slot_overage_sec += extra_sec
+            extra_m = max(1, int(round(extra_sec / 60.0)))
+            exceeded_parts.append(f"{labels.get(b, b)} +{extra_m}m")
+
+    absorbed_sec = max(0, total_slot_overage_sec - excess_sec)
+    excess_m = max(1, int(round(excess_sec / 60.0)))
+    detail = ", ".join(exceeded_parts) if exceeded_parts else "Break limit exceeded"
+    if absorbed_sec > 0:
+        absorbed_m = int(round(absorbed_sec / 60.0))
+        reason = (
+            f"Break overage ({detail}): {absorbed_m}m deducted from remaining breaks, "
+            f"{excess_m}m (-{deduct_hrs}h) deducted from productive hours."
+        )
+    else:
+        reason = (
+            f"Break overage ({detail}): all breaks used, "
+            f"{excess_m}m (-{deduct_hrs}h) deducted from productive hours."
+        )
+    return deduct_hrs, reason
+
+
+def get_break_summary(att: Optional[Attendance], app_cfg, emp=None) -> Dict:
+    """Build detailed per-break usage, carryover, and overage deduction summary for UI display."""
+    allowed = get_allowed_breaks_for_day(att, app_cfg, emp=emp)
     active_b = getattr(att, "active_break_type", None) if att else None
+
+    completed_quota_sec = 0
+    completed_used_sec = 0
+    for b in allowed:
+        if active_b == b:
+            continue
+        used_sec = get_slot_used_seconds(att, b)
+        if used_sec > 0 or ((getattr(att, f"{b}_minutes", 0) or 0) > 0):
+            completed_quota_sec += get_break_duration_minutes(b, app_cfg) * 60
+            completed_used_sec += used_sec
+
+    net_balance_sec = completed_quota_sec - completed_used_sec
+    carryover_sec = max(0, net_balance_sec)
+    overage_to_absorb = max(0, -net_balance_sec)
+
     slots = {}
     carryover_target = None
     if carryover_sec > 0:
@@ -315,10 +382,17 @@ def get_break_summary(att: Optional[Attendance], app_cfg, emp=None) -> Dict:
     for b in ("lunch", "power1", "power2"):
         is_allowed = b in allowed
         base_min = get_break_duration_minutes(b, app_cfg)
+        base_sec = base_min * 60
         used_sec = get_slot_used_seconds(att, b)
         used = is_break_used(att, b)
+
+        deducted_sec = 0
+        if is_allowed and not used and active_b != b and overage_to_absorb > 0:
+            deducted_sec = min(base_sec, overage_to_absorb)
+            overage_to_absorb -= deducted_sec
+
         bonus = carryover_sec if (carryover_target == b and not used and is_allowed) else 0
-        avail_sec = 0 if (used or not is_allowed) else (base_min * 60 + bonus)
+        avail_sec = 0 if (used or not is_allowed) else max(0, base_sec - deducted_sec + bonus)
         slots[b] = {
             "allowed": is_allowed,
             "base_minutes": base_min,
@@ -326,18 +400,22 @@ def get_break_summary(att: Optional[Attendance], app_cfg, emp=None) -> Dict:
             "active": active_b == b,
             "used_seconds": used_sec,
             "used_minutes": round(used_sec / 60.0, 1) if used_sec > 0 else 0,
+            "deducted_seconds": deducted_sec,
             "available_seconds": avail_sec,
             "available_minutes": round(avail_sec / 60.0, 1),
         }
     half_mode = None
     if has_approved_half_day(att):
         half_mode = (getattr(att, "half_slot", None) or "first_half").lower()
+    deduct_hrs, deduct_reason = compute_break_overage_deduction(att, app_cfg, emp=emp)
     return {
         "active_break_type": active_b,
         "allowed_breaks": list(allowed),
         "half_day_mode": half_mode,
         "carryover_seconds": carryover_sec,
         "carryover_minutes": round(carryover_sec / 60.0, 1),
+        "break_deduction_hours": deduct_hrs,
+        "break_deduction_reason": deduct_reason,
         "total_used_seconds": get_total_break_seconds(att),
         "slots": slots,
     }
@@ -371,7 +449,8 @@ def compute_attendance_hours(
         ot_buffer_hours=ot_buffer_hours,
     )
     dedicated_hours = max(0.0, gross_hours - actual_break_h)
-    productive = min(dedicated_hours, effective_target)
+    deduct_hrs, deduct_reason = compute_break_overage_deduction(att, app_cfg=app_cfg, emp=emp)
+    productive = max(0.0, min(dedicated_hours, effective_target) - deduct_hrs)
 
     if has_approved_half_day(att):
         auto_ot = max(0.0, dedicated_hours - effective_target - tail_window)
@@ -381,12 +460,14 @@ def compute_attendance_hours(
         effective_ot_elapsed = max(0.0, gross_hours - max(actual_break_h, comp_brk))
         auto_ot = max(0.0, effective_ot_elapsed - effective_target - ot_buf_only)
 
-    additional = max(0.0, dedicated_hours - productive - auto_ot)
+    additional = max(0.0, dedicated_hours - min(dedicated_hours, effective_target) - auto_ot)
 
     att.out_time = out_time.replace(microsecond=0)
     att.worked_hours = round(dedicated_hours, 2)
     att.productive_hours = round(productive, 2)
     att.additional_hours = round(additional, 2)
+    att.break_deduction_hours = deduct_hrs
+    att.break_deduction_reason = deduct_reason
     att.auto_ot_hours = Decimal(f"{auto_ot:.2f}")
     manual_ot = float(att.manual_ot_hours or 0)
     att.total_ot_hours = Decimal(f"{(auto_ot + manual_ot):.2f}")

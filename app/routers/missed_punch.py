@@ -13,6 +13,7 @@ from app.models.user import User, UserRole
 from app.services.attendance_service import (
     compute_attendance_hours,
     finalize_active_break_for_checkout,
+    finalize_expired_break,
     get_local_now,
 )
 from app.services.missed_punch_service import (
@@ -520,7 +521,9 @@ async def review_fix_request(
 
         att.out_time = log.requested_out_time
         att.missed_punch_penalty_hours = 0.0
-        finalize_active_break_for_checkout(att, log.requested_out_time)
+        finalize_expired_break(att, log.requested_out_time) or finalize_active_break_for_checkout(
+            att, log.requested_out_time
+        )
         compute_attendance_hours(
             att,
             log.requested_out_time,

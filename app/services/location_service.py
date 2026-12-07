@@ -63,6 +63,35 @@ def enforce_office_geofence(
         )
 
 
+def is_within_office_geofence(
+    latitude: Optional[Decimal],
+    longitude: Optional[Decimal],
+    office_lat: Optional[float] = None,
+    office_lon: Optional[float] = None,
+    office_radius: float = 10.0,
+    geofence_enabled: bool = True,
+    accuracy: Optional[float] = None,
+) -> bool:
+    """Non-throwing geofence check. Returns True ONLY when geofence is enabled, GPS is provided, and inside radius."""
+    if not geofence_enabled:
+        return False
+    target_lat = office_lat if office_lat is not None else settings.OFFICE_LATITUDE
+    target_lon = office_lon if office_lon is not None else settings.OFFICE_LONGITUDE
+    radius = office_radius if office_radius is not None else settings.OFFICE_RADIUS_METERS
+    if target_lat is None or target_lon is None or latitude is None or longitude is None:
+        return False
+    raw_dist = haversine_meters(
+        float(latitude),
+        float(longitude),
+        float(target_lat),
+        float(target_lon),
+    )
+    acc_val = float(accuracy) if (accuracy is not None and float(accuracy) > 0) else 0.0
+    acc_buffer = min(acc_val, 250.0)
+    effective_dist = max(0.0, raw_dist - acc_buffer)
+    return effective_dist <= float(radius or 10.0)
+
+
 async def reverse_geocode(latitude: Optional[Decimal], longitude: Optional[Decimal]) -> Optional[str]:
     """Convert GPS coordinates into a short human-readable address without exposing raw lat/lng in English."""
     if latitude is None or longitude is None:

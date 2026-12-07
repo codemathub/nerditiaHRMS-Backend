@@ -91,5 +91,7 @@ class AttendanceOut(BaseModel):
     out_location: Optional[str] = None
     missed_punch_warning_no: Optional[int] = 0
     missed_punch_penalty_hours: Optional[float] = 0.0
+    break_deduction_hours: Optional[float] = 0.0
+    break_deduction_reason: Optional[str] = None
 
     model_config = {"from_attributes": True}

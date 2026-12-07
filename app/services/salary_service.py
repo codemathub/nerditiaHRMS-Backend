@@ -9,7 +9,10 @@ from app.models.holiday import Holiday
 from app.models.leave_request import LeaveRequest
 from app.models.missed_punch import MissedPunchLog
 from app.models.user import User
-from app.services.attendance_service import get_total_break_seconds
+from app.services.attendance_service import (
+    compute_break_overage_deduction,
+    get_total_break_seconds,
+)
 from app.services.settings_service import (
     get_company_break_hours,
     get_half_day_ot_buffer_hours,
@@ -327,6 +330,19 @@ def classify_day_status(
         pay_status = "none"
         pay_label = "-"
 
+    brk_deduct_hrs, brk_deduct_reason = (
+        compute_break_overage_deduction(att, app_cfg=app_cfg, emp=emp)
+        if att
+        else (0.0, None)
+    )
+    if brk_deduct_hrs <= 0 and att and float(getattr(att, "break_deduction_hours", 0.0) or 0.0) > 0:
+        brk_deduct_hrs = float(getattr(att, "break_deduction_hours", 0.0) or 0.0)
+        brk_deduct_reason = getattr(att, "break_deduction_reason", None)
+
+    if brk_deduct_hrs > 0:
+        payable = max(0.0, payable - brk_deduct_hrs)
+        productive_credit = max(0.0, productive_credit - brk_deduct_hrs)
+
     if penalty_hrs > 0:
         payable = max(0.0, payable - penalty_hrs)
 
@@ -338,6 +354,8 @@ def classify_day_status(
             "out_time": att.out_time.strftime("%H:%M:%S") if (att and att.out_time) else None,
             "breaks_minutes": breaks_min,
             "breaks_seconds": breaks_sec,
+            "break_deduction_hours": round(brk_deduct_hrs, 2),
+            "break_deduction_reason": brk_deduct_reason,
             "worked": round(worked, 2),
             "deficit": round(deficit, 2),
             "ot_hours": round(ot_hours, 2),

@@ -381,7 +381,7 @@ def test_break_router_2min_power1_and_same_day_shift(monkeypatch):
     from app.models.app_setting import AppSetting
     from app.models.user import User
     from app.routers.attendance import end_break, get_break_queue, get_today_attendance, take_break
-    from app.schemas.attendance import BreakRequest
+    from app.schemas.attendance import BreakEndRequest, BreakRequest
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
     from app.database import Base
 
@@ -1822,7 +1822,7 @@ def test_expired_break_auto_close_notification_and_missed_punch_recalc(monkeypat
     from app.routers.admin_settings import SettingsUpdate, update_settings
     from app.routers.attendance import end_break, get_today_attendance, take_break, warn_break_ending
     from app.routers.missed_punch import FixRequestCreate, FixReviewRequest, request_punch_out_fix, review_fix_request, warn_employee_missed_punch, WarnRequest
-    from app.schemas.attendance import BreakRequest
+    from app.schemas.attendance import BreakEndRequest, BreakRequest
 
     async def _run():
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -1865,6 +1865,10 @@ def test_expired_break_auto_close_notification_and_missed_punch_recalc(monkeypat
                     power1_minutes=15,
                     power2_minutes=15,
                     week_off_days="none",
+                    office_latitude=28.6139,
+                    office_longitude=77.2090,
+                    office_radius_meters=50.0,
+                    geofence_enabled=True,
                 ),
                 db=db,
                 current_user=hr,
@@ -1883,7 +1887,11 @@ def test_expired_break_auto_close_notification_and_missed_punch_recalc(monkeypat
 
             t_start = datetime.combine(today_d, datetime.strptime("13:00", "%H:%M").time())
             monkeypatch.setattr("app.routers.attendance.get_local_now", lambda: t_start)
-            await take_break(payload=BreakRequest(break_type="lunch"), db=db, current_user=emp)
+            await take_break(
+                payload=BreakRequest(break_type="lunch", latitude=28.6139, longitude=77.2090),
+                db=db,
+                current_user=emp,
+            )
 
             # 45s before limit -> warn_ending saves 1 break_ending_soon notification
             t_warn = t_start + timedelta(minutes=29, seconds=15)
@@ -1893,16 +1901,33 @@ def test_expired_break_auto_close_notification_and_missed_punch_recalc(monkeypat
             w_dup = await warn_break_ending(db=db, current_user=emp)
             assert w_dup["notified"] is False
 
-            # Past 30m limit (at +35m) -> get_today_attendance auto-closes at exact 30m (1800s) + notifies once
+            # Past 30m limit (at +35m) -> get_today_attendance does NOT auto-close without office GPS
             t_expired = t_start + timedelta(minutes=35)
             monkeypatch.setattr("app.routers.attendance.get_local_now", lambda: t_expired)
             today_res = await get_today_attendance(db=db, current_user=emp)
-            assert today_res["auto_closed_break"] == "lunch"
+            assert today_res["auto_closed_break"] is None
             assert today_res["break_remaining_seconds"] == 0
-            assert today_res["break_summary"]["slots"]["lunch"]["used_seconds"] == 1800
+
+            # Auto-close without office GPS leaves break open; auto-close inside office GPS closes at 30m (1800s)
+            no_gps = await end_break(auto=True, db=db, current_user=emp)
+            assert no_gps.active_break_type == "lunch"
+
+            closed = await end_break(
+                auto=True,
+                payload=BreakEndRequest(latitude=28.6139, longitude=77.2090),
+                db=db,
+                current_user=emp,
+            )
+            assert closed.active_break_type is None
+            assert closed.lunch_seconds == 1800
 
             # Idempotent auto-close call when already closed returns 200 without duplicating notification
-            idem = await end_break(auto=True, db=db, current_user=emp)
+            idem = await end_break(
+                auto=True,
+                payload=BreakEndRequest(latitude=28.6139, longitude=77.2090),
+                db=db,
+                current_user=emp,
+            )
             assert idem.active_break_type is None
 
             notifs = (
@@ -1970,7 +1995,7 @@ def test_fixed_1h_break_half_day_breaks_and_short_leave_windows(monkeypatch):
     from app.routers.admin_settings import SettingsUpdate, update_settings
     from app.routers.attendance import end_break, get_today_attendance, take_break
     from app.routers.leaves import approve_leave, preview_leave_plan, submit_leave_request
-    from app.schemas.attendance import BreakRequest
+    from app.schemas.attendance import BreakEndRequest, BreakRequest
     from app.schemas.leave import LeaveRequestCreate
     from app.services.attendance_service import compute_attendance_hours
     from app.services.salary_service import compute_employee_monthly_report
@@ -2258,7 +2283,7 @@ def test_admin_configured_half_day_timings_hours_and_breaks(monkeypatch):
     from app.models.user import User, UserRole
     from app.routers.admin_settings import SettingsUpdate, get_current_app_settings, update_settings
     from app.routers.attendance import end_break, get_today_attendance, take_break
-    from app.schemas.attendance import BreakRequest
+    from app.schemas.attendance import BreakEndRequest, BreakRequest
     from app.services.attendance_service import compute_attendance_hours
     from app.services.salary_service import compute_employee_monthly_report
 
@@ -3003,10 +3028,13 @@ def test_hr_performance_summary_and_detail_factual_metrics_only():
         today = date.today()
         if today.day >= 3:
             y, m = today.year, today.month
+            d1 = date(y, m, today.day - 2)
+            d2 = date(y, m, today.day - 1)
+            d3 = date(y, m, today.day)
         else:
             prev_month_last = today.replace(day=1) - timedelta(days=1)
             y, m = prev_month_last.year, prev_month_last.month
-        d1, d2, d3 = date(y, m, 1), date(y, m, 2), date(y, m, 3)
+            d1, d2, d3 = date(y, m, 1), date(y, m, 2), date(y, m, 3)
 
         async with Session() as db:
             db.add(AppSetting(id=1, week_off_days="none", grace_minutes=10))
