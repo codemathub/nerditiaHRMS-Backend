@@ -3411,6 +3411,7 @@ def test_first_half_leave_blocked_after_morning_checkin():
                 user_salt="y",
                 user_type=5,
                 user_status=1,
+                paid_leave_balance=2,
             )
             cfg = AppSetting(half_second_start_time="14:00")
             work_day = date(2026, 12, 4)  # Friday (working day)

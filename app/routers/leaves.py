@@ -511,6 +511,12 @@ async def submit_leave_request(
         if limit_err:
             raise HTTPException(status_code=400, detail=limit_err)
 
+    if payload.is_paid and float(current_user.paid_leave_balance or 0) <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="You have 0 Paid Leave balance. Please apply as Unpaid Leave instead.",
+        )
+
     dup_res = await db.execute(
         select(LeaveRequest).where(
             and_(
