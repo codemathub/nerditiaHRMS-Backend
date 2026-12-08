@@ -27,7 +27,7 @@ from app.schemas.leave import (
 )
 from app.services.attendance_service import compute_attendance_hours
 from app.services.audit_service import log_activity
-from app.services.email_service import send_email
+from app.services.email_service import queue_email
 from app.services.file_service import save_upload_file
 from app.services.notification_service import create_notification, notify_admins_and_permitted_hr
 from app.services.settings_service import (
@@ -570,7 +570,7 @@ async def submit_leave_request(
             message=f"{current_user.user_name} requested {detail_str} ({payload.from_date} to {payload.to_date})",
             reference_id=lr.id,
         )
-        await send_email(
+        queue_email(
             recipient.user_email,
             f"New Leave Request from {current_user.user_name}",
             f"<p><strong>{current_user.user_name}</strong> requested {detail_str} from {payload.from_date} to {payload.to_date}.</p><p>Reason: {lr.reason}</p>",
@@ -843,7 +843,7 @@ async def approve_leave(
             reference_id=lr.id,
             hr_permission_key="manage_leaves",
         )
-    await send_email(
+    queue_email(
         emp.user_email,
         "Your Leave Request Was Approved",
         f"<p>Hi {emp.user_name},</p><p>Your {ltype} leave request from <strong>{lr.from_date}</strong> to <strong>{lr.to_date}</strong> has been approved.</p>",

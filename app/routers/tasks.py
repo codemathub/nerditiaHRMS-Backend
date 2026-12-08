@@ -13,7 +13,7 @@ from app.models.leave_request import LeaveRequest
 from app.models.petty_cash import PettyCash
 from app.models.task import Task
 from app.models.user import User, UserRole
-from app.services.email_service import send_email
+from app.services.email_service import queue_email
 from app.services.file_service import save_multiple_files
 from app.services.notification_service import create_notification, notify_admins_and_permitted_hr
 
@@ -182,10 +182,21 @@ async def create_task(
         emp_res = await db.execute(select(User).where(User.employee_id == assigned_to))
         emp = emp_res.scalar_one_or_none()
         if emp:
-            await send_email(
+            due_html = f"<p><strong>Due Date:</strong> {due_date.strftime('%d %b %Y')}</p>" if due_date else ""
+            queue_email(
+                emp.user_email,
+                f"Task Assigned: {task.task_title}",
+                f"<p>Hi {emp.user_name},</p><p>You have been assigned a task: <strong>{task.task_title}</strong>.</p>{due_html}",
+            )
+        emp_res = await db.execute(select(User).where(User.employee_id == assigned_to))
+        emp = emp_res.scalar_one_or_none()
+        if emp:
+            due_html = f"<p><strong>Due Date:</strong> {due_date.strftime('%d %b %Y')}</p>" if due_date else ""
+            desc_html = f"<p>{task.task_description}</p>" if task.task_description else ""
+            queue_email(
                 emp.user_email,
                 f"New Task Assigned: {task.task_title}",
-                f"<p>Hi {emp.user_name},</p><p>You have been assigned a new task: <strong>{task.task_title}</strong>.</p>",
+                f"<p>Hi {emp.user_name},</p><p>You have been assigned a new task: <strong>{task.task_title}</strong>.</p>{due_html}{desc_html}",
             )
 
     await db.commit()
@@ -257,6 +268,15 @@ async def update_task(
             message=f"You have been assigned: {task.task_title}{due_txt}",
             reference_id=task.task_id,
         )
+        emp_res = await db.execute(select(User).where(User.employee_id == assigned_to))
+        emp = emp_res.scalar_one_or_none()
+        if emp:
+            due_html = f"<p><strong>Due Date:</strong> {due_date.strftime('%d %b %Y')}</p>" if due_date else ""
+            queue_email(
+                emp.user_email,
+                f"Task Assigned: {task.task_title}",
+                f"<p>Hi {emp.user_name},</p><p>You have been assigned a task: <strong>{task.task_title}</strong>.</p>{due_html}",
+            )
 
     await db.commit()
     await db.refresh(task)

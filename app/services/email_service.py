@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Optional
 import httpx
@@ -13,7 +14,7 @@ async def send_email(to_email: Optional[str], subject: str, html_body: str) -> b
         return False
 
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.post(
                 "https://api.resend.com/emails",
                 headers={
@@ -33,3 +34,13 @@ async def send_email(to_email: Optional[str], subject: str, html_body: str) -> b
     except Exception as exc:
         logger.warning("Resend email error: %s", exc)
     return False
+
+
+def queue_email(to_email: Optional[str], subject: str, html_body: str) -> None:
+    """Fire-and-forget email dispatch so API responses never block on Resend."""
+    if not to_email or not settings.RESEND_API_KEY or settings.RESEND_API_KEY.startswith("re_test_placeholder"):
+        return
+    try:
+        asyncio.create_task(send_email(to_email, subject, html_body))
+    except RuntimeError:
+        pass
