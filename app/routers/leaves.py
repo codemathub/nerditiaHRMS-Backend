@@ -944,6 +944,16 @@ async def reject_leave(
             hr_permission_key="manage_leaves",
         )
 
+    emp_res = await db.execute(select(User).where(User.employee_id == lr.employee_id))
+    emp = emp_res.scalar_one_or_none()
+    if emp and emp.user_email:
+        note_html = f"<p><strong>Note:</strong> {payload.reason.strip()}</p>" if payload and payload.reason and payload.reason.strip() else ""
+        queue_email(
+            emp.user_email,
+            "Your Leave Request Was Rejected",
+            f"<p>Hi {emp.user_name},</p><p>Your leave request from <strong>{lr.from_date}</strong> to <strong>{lr.to_date}</strong> was rejected.</p>{note_html}",
+        )
+
     await log_activity(
         db,
         current_user,

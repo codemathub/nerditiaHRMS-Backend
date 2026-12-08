@@ -298,7 +298,7 @@ async def update_task_status(
     is_admin = await user_has_hr_feature(db, current_user, "manage_tasks", allow_manager=True)
     if not is_admin and task.assigned_to != current_user.employee_id:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
-    if not is_admin and task.status not in ("in_progress", "revision"):
+    if not is_admin and payload.status == "submitted" and task.status not in ("in_progress", "revision"):
         raise HTTPException(status_code=400, detail="Only in-progress or revision tasks can be submitted")
 
     allowed = {"assigned", "pending", "in_progress", "submitted", "completed", "revision"}
@@ -396,7 +396,7 @@ async def submit_task_with_proof(
     is_admin = await user_has_hr_feature(db, current_user, "manage_tasks", allow_manager=True)
     if not is_admin and task.assigned_to != current_user.employee_id:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
-    if not is_admin and task.status not in ("in_progress", "revision"):
+    if not is_admin and payload.status == "submitted" and task.status not in ("in_progress", "revision"):
         raise HTTPException(status_code=400, detail="Only in-progress or revision tasks can be submitted")
 
     new_docs = await save_multiple_files(files, "documents")
