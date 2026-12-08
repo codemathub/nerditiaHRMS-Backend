@@ -27,6 +27,9 @@ async def send_expo_push_batch(tokens: list[str], title: str, body: str, data: O
             "data": data or {},
             "priority": "high",
             "channelId": "nerditia-alerts",
+            "ttl": 86400,
+            "interruptionLevel": "time-sensitive",
+            "_displayInForeground": True,
         }
         for t in tokens
         if t.startswith("ExponentPushToken") or t.startswith("ExpoPushToken")
@@ -35,10 +38,19 @@ async def send_expo_push_batch(tokens: list[str], title: str, body: str, data: O
         return
 
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.post("https://exp.host/--/api/v2/push/send", json=messages)
             if resp.status_code != 200:
                 logger.warning(f"Expo push notification returned {resp.status_code}: {resp.text}")
+                return
+            payload = resp.json()
+            for ticket in payload.get("data", []):
+                if isinstance(ticket, dict) and ticket.get("status") == "error":
+                    logger.warning(
+                        "Expo push ticket error: %s (%s)",
+                        ticket.get("message"),
+                        ticket.get("details"),
+                    )
     except Exception as e:
         logger.warning(f"Failed to deliver Expo push notification: {e}")
 
@@ -63,6 +75,7 @@ async def create_notification(
         is_dismissed=0,
     )
     db.add(notif)
+    await db.flush()
     bump_domains("notifications")
 
     # Deliver push notification to registered devices in background
@@ -77,7 +90,11 @@ async def create_notification(
                     tokens=list(tokens),
                     title=title,
                     body=message,
-                    data={"type": notif_type, "reference_id": reference_id},
+                    data={
+                        "type": notif_type,
+                        "reference_id": reference_id,
+                        "notification_id": notif.id,
+                    },
                 )
             )
     except Exception as ex:

@@ -169,13 +169,14 @@ async def create_task(
     await db.flush()
 
     if assigned_to:
+        due_txt = f" (Due: {due_date.strftime('%d %b %Y')})" if due_date else ""
         await create_notification(
             db,
             from_employee_id=current_user.employee_id,
             to_employee_id=assigned_to,
             notif_type="task_assigned",
             title="New Task Assigned",
-            message=f"You have been assigned: {task.task_title}",
+            message=f"You have been assigned: {task.task_title}{due_txt}",
             reference_id=task.task_id,
         )
         emp_res = await db.execute(select(User).where(User.employee_id == assigned_to))
@@ -232,6 +233,7 @@ async def update_task(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
+    prev_assigned_to = task.assigned_to
     task.task_title = task_title.strip()
     task.task_description = task_description
     task.assigned_to = assigned_to
@@ -243,6 +245,18 @@ async def update_task(
     if new_docs:
         existing = _parse_docs(task.documents)
         task.documents = json.dumps(existing + new_docs)
+
+    if assigned_to and assigned_to != prev_assigned_to:
+        due_txt = f" (Due: {due_date.strftime('%d %b %Y')})" if due_date else ""
+        await create_notification(
+            db,
+            from_employee_id=current_user.employee_id,
+            to_employee_id=assigned_to,
+            notif_type="task_assigned",
+            title="New Task Assigned",
+            message=f"You have been assigned: {task.task_title}{due_txt}",
+            reference_id=task.task_id,
+        )
 
     await db.commit()
     await db.refresh(task)
