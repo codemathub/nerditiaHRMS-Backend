@@ -53,6 +53,7 @@ class User(Base):
     create_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     paid_leave_balance: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
+    profile_image: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     petty_cash_balance: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0.00"))
     # Optional per-employee policy overrides (None = use company Admin Settings)
     half_first_work_hours: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

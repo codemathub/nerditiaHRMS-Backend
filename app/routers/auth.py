@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,6 +8,7 @@ from app.dependencies import COOKIE_NAME, get_current_user
 from app.models.user import User, UserRole
 from app.schemas.auth import LoginRequest, LoginResponse, ProfileUpdateRequest, UserOut
 from app.services.auth_service import create_access_token, verify_password
+from app.services.file_service import save_upload_file
 from app.services.settings_service import get_hr_permissions, get_or_create_settings
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -101,6 +102,24 @@ async def update_profile(
         current_user.user_email = payload.user_email.strip()
     if payload.phone_no is not None:
         current_user.phone_no = payload.phone_no.strip()
+    if payload.profile_image is not None:
+        current_user.profile_image = payload.profile_image.strip() or None
+    await db.commit()
+    await db.refresh(current_user)
+    return await _serialize_user_out(db, current_user)
+
+
+@router.post("/profile/upload-image", response_model=UserOut)
+async def upload_profile_image(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload and save a profile image for the authenticated user."""
+    if not (file.content_type or "").startswith("image/"):
+        raise HTTPException(status_code=400, detail="Only image files are allowed for profile photo.")
+    saved_path = await save_upload_file(file, "profiles")
+    current_user.profile_image = saved_path
     await db.commit()
     await db.refresh(current_user)
     return await _serialize_user_out(db, current_user)

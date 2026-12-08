@@ -14,6 +14,7 @@ class ProfileUpdateRequest(BaseModel):
     user_name: Optional[str] = None
     user_email: Optional[str] = None
     phone_no: Optional[str] = None
+    profile_image: Optional[str] = None
 
 
 class UserOut(BaseModel):
@@ -49,6 +50,7 @@ class UserOut(BaseModel):
     short_leave_ot_buffer_hours: Optional[float] = None
     short_leave_can_cover: Optional[int] = None
     hr_permissions: Optional[Dict[str, bool]] = None
+    profile_image: Optional[str] = None
     created_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}

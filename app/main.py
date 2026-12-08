@@ -93,6 +93,7 @@ def _sync_ensure_columns(sync_conn):
             ("half_day_ot_buffer_hours", "FLOAT"),
             ("short_leave_ot_buffer_hours", "FLOAT"),
             ("short_leave_can_cover", "INTEGER"),
+            ("profile_image", "VARCHAR(500)"),
         ],
         "leave_requests": [
             ("half_slot", "VARCHAR(20)"),
