@@ -162,14 +162,54 @@ async def process_due_checkout_reminders(
     return sent_count
 
 
-async def run_checkout_reminder_loop(poll_seconds: int = 60) -> None:
-    """Background loop checking every 60s for employees who forgot to Mark OUT."""
+async def process_expired_breaks(db: AsyncSession) -> int:
+    """Auto-close any active break whose cap has expired and push buzzer alert immediately."""
+    from app.routers.attendance import _auto_close_expired_break
+
+    now = get_local_now()
+    today = now.date()
+    res = await db.execute(
+        select(Attendance).where(
+            Attendance.att_date == today,
+            Attendance.in_time.isnot(None),
+            Attendance.out_time.is_(None),
+            Attendance.active_break_type.isnot(None),
+        )
+    )
+    active_rows = res.scalars().all()
+    if not active_rows:
+        return 0
+
+    app_cfg = await get_or_create_settings(db)
+    emp_ids = list({a.employee_id for a in active_rows})
+    u_res = await db.execute(select(User).where(User.employee_id.in_(emp_ids)))
+    emp_map = {u.employee_id: u for u in u_res.scalars().all()}
+
+    closed_count = 0
+    for att in active_rows:
+        closed = await _auto_close_expired_break(
+            db, att, now, app_cfg=app_cfg, emp=emp_map.get(att.employee_id), notify=True
+        )
+        if closed:
+            closed_count += 1
+
+    if closed_count:
+        await db.commit()
+    return closed_count
+
+
+async def run_checkout_reminder_loop(poll_seconds: int = 20) -> None:
+    """Background loop checking every 20s for expired breaks and due check-out reminders."""
+    tick = 0
     while True:
         try:
             async with AsyncSessionLocal() as db:
-                await process_due_checkout_reminders(db)
+                await process_expired_breaks(db)
+                if tick % 3 == 0:
+                    await process_due_checkout_reminders(db)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Checkout reminder loop error: %s", exc)
+            logger.warning("Checkout/break reminder loop error: %s", exc)
+        tick += 1
         await asyncio.sleep(poll_seconds)

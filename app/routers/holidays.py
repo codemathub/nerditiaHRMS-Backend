@@ -12,6 +12,7 @@ from app.dependencies import get_current_user, require_hr_feature
 from app.models.holiday import Holiday
 from app.models.user import User
 from app.schemas.leave import HolidayCreate, HolidayOut
+from app.services.notification_service import create_notification
 
 router = APIRouter(prefix="/holidays", tags=["Holidays"])
 
@@ -46,6 +47,19 @@ async def create_holiday(
 ):
     hol = Holiday(holiday_date=payload.holiday_date, title=payload.title.strip(), type=payload.type)
     db.add(hol)
+    await db.flush()
+    users_res = await db.execute(select(User).where(User.user_status == 1))
+    for u in users_res.scalars().all():
+        if u.employee_id and u.employee_id != current_user.employee_id:
+            await create_notification(
+                db,
+                from_employee_id=current_user.employee_id,
+                to_employee_id=u.employee_id,
+                notif_type="holiday_added",
+                title="New Holiday Added",
+                message=f"{hol.title} on {hol.holiday_date.strftime('%d %b %Y')}.",
+                reference_id=hol.id,
+            )
     await db.commit()
     await db.refresh(hol)
     return HolidayOut.model_validate(hol)

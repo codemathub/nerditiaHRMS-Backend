@@ -18,15 +18,17 @@ async def send_expo_push_batch(tokens: list[str], title: str, body: str, data: O
     """Send push notifications via Expo Push API."""
     if not tokens:
         return
+    notif_type = str((data or {}).get("type") or "").lower()
+    is_buzzer = notif_type in ("break_ended", "break_auto_closed")
     messages = [
         {
             "to": t,
-            "sound": "default",
+            "sound": "buzzer.wav" if is_buzzer else "default",
             "title": title,
             "body": body,
             "data": data or {},
             "priority": "high",
-            "channelId": "nerditia-alerts",
+            "channelId": "nerditia-break-buzzer" if is_buzzer else "nerditia-alerts",
             "ttl": 86400,
             "interruptionLevel": "time-sensitive",
             "_displayInForeground": True,

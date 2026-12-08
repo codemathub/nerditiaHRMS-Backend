@@ -12,6 +12,7 @@ from app.database import Base, engine
 import app.models  # noqa: F401
 from app.services.backup_service import run_daily_backup_loop
 from app.services.checkout_reminder_service import run_checkout_reminder_loop
+from app.services.task_deadline_service import run_task_deadline_loop
 from app.services.file_service import is_b2_enabled, read_b2_file
 from app.services.sync_service import bump_for_path, signal_shutdown
 from app.routers import (
@@ -119,13 +120,15 @@ async def lifespan(app: FastAPI):
         await conn.run_sync(_sync_ensure_columns)
     reminder_task = asyncio.create_task(run_checkout_reminder_loop())
     backup_task = asyncio.create_task(run_daily_backup_loop())
+    deadline_task = asyncio.create_task(run_task_deadline_loop())
     try:
         yield
     finally:
         signal_shutdown()
         reminder_task.cancel()
         backup_task.cancel()
-        for t in (reminder_task, backup_task):
+        deadline_task.cancel()
+        for t in (reminder_task, backup_task, deadline_task):
             try:
                 await t
             except asyncio.CancelledError:

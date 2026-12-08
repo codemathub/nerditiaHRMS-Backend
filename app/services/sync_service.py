@@ -1,4 +1,8 @@
 import asyncio
+import json
+import os
+from pathlib import Path
+import tempfile
 from threading import Lock
 import time
 from typing import Dict, Iterable, Set, Tuple
@@ -43,11 +47,40 @@ _PREFIX_DOMAIN_MAP: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 )
 
 _BOOT_ID = uuid.uuid4().hex[:12]
+_SHARED_SYNC_FILE = Path(tempfile.gettempdir()) / "nerditia_sync_state.json"
 _lock = Lock()
 _seq = 1
 _domain_versions: Dict[str, int] = {d: 1 for d in ALL_DOMAINS}
 _updated_at_ms = int(time.time() * 1000)
 _subscribers: Set[Tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = set()
+
+
+def _read_shared_state_locked() -> None:
+    global _seq, _updated_at_ms
+    try:
+        if not _SHARED_SYNC_FILE.exists():
+            return
+        raw = json.loads(_SHARED_SYNC_FILE.read_text(encoding="utf-8"))
+        file_seq = int(raw.get("seq") or 0)
+        if file_seq > _seq:
+            _seq = file_seq
+            _updated_at_ms = int(raw.get("updated_at") or _updated_at_ms)
+            incoming_domains = raw.get("domains") or {}
+            for d in ALL_DOMAINS:
+                v = int(incoming_domains.get(d) or _domain_versions[d])
+                if v > _domain_versions[d]:
+                    _domain_versions[d] = v
+    except Exception:
+        pass
+
+
+def _write_shared_state_locked(snap: dict) -> None:
+    try:
+        tmp = _SHARED_SYNC_FILE.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(snap), encoding="utf-8")
+        os.replace(tmp, _SHARED_SYNC_FILE)
+    except Exception:
+        pass
 
 
 def subscribe_sync() -> Tuple[asyncio.AbstractEventLoop, asyncio.Queue]:
@@ -119,6 +152,7 @@ def bump_domains(*domains: Iterable[str] | str) -> int:
             flat.extend(item)
     valid = [d for d in flat if d in _domain_versions]
     with _lock:
+        _read_shared_state_locked()
         _seq += 1
         for d in valid:
             _domain_versions[d] += 1
@@ -129,6 +163,7 @@ def bump_domains(*domains: Iterable[str] | str) -> int:
             "updated_at": _updated_at_ms,
             "domains": dict(_domain_versions),
         }
+        _write_shared_state_locked(snap)
         _notify_subscribers_locked(snap)
         return _seq
 
@@ -144,6 +179,7 @@ def bump_for_path(path: str) -> Tuple[str, ...]:
 def get_sync_snapshot() -> dict:
     """Return a lightweight JSON snapshot of current domain change versions."""
     with _lock:
+        _read_shared_state_locked()
         return {
             "boot_id": _BOOT_ID,
             "seq": _seq,

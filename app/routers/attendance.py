@@ -47,6 +47,17 @@ from app.services.sync_service import bump_domains
 
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
 
+import asyncio as _asyncio
+_emp_mutation_locks: dict[str, _asyncio.Lock] = {}
+
+
+def _get_emp_lock(employee_id: str) -> _asyncio.Lock:
+    lock = _emp_mutation_locks.get(employee_id)
+    if lock is None:
+        lock = _asyncio.Lock()
+        _emp_mutation_locks[employee_id] = lock
+    return lock
+
 _BREAK_LABELS = {
     "lunch": "Lunch Break",
     "power1": "Power Break 1",
@@ -299,6 +310,7 @@ async def mark_in(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+  async with _get_emp_lock(current_user.employee_id):
     today = date.today()
     res = await db.execute(
         select(Attendance).where(

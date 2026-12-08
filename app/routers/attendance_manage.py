@@ -21,6 +21,7 @@ from app.services.attendance_service import (
     get_local_now,
 )
 from app.services.audit_service import log_activity
+from app.services.notification_service import create_notification
 from app.services.salary_service import classify_day_status, load_month_context
 from app.services.settings_service import (
     get_company_break_hours,
@@ -346,6 +347,21 @@ async def upsert_attendance_day(
         else f"Updated {emp.user_name}'s attendance for {att_date} (IN {in_lbl}, OUT {out_lbl})."
     )
     await log_activity(db, current_user, "Attendance", summary_txt)
+    await db.flush()
+    if emp.employee_id and emp.employee_id != current_user.employee_id:
+        await create_notification(
+            db,
+            from_employee_id=current_user.employee_id,
+            to_employee_id=emp.employee_id,
+            notif_type="attendance_updated",
+            title="Attendance Updated",
+            message=(
+                f"Your attendance for {att_date.strftime('%d %b %Y')} was marked absent."
+                if att.is_absent
+                else f"Your attendance for {att_date.strftime('%d %b %Y')} was updated (IN {in_lbl}, OUT {out_lbl})."
+            ),
+            reference_id=att.id,
+        )
     await db.commit()
     await db.refresh(att)
     return AttendanceOut.model_validate(att)
